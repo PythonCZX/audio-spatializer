@@ -216,3 +216,124 @@ def _measure_gcc_phat_itd_and_ild(
 def _woodworth_itd_samples(theta_deg: float, sample_rate: int = SAMPLE_RATE) -> float:
     theta_rad = math.radians(theta_deg)
     return (HEAD_RADIUS_M / C_SOUND) * (math.sin(theta_rad) + theta_rad) * sample_rate
+
+
+@pytest.fixture(scope="module")
+def qa_report():
+    report: Dict[str, Any] = {
+        "checks": {},
+        "overall_passed": False,
+    }
+    yield report
+    checks = report["checks"]
+    expected_keys = {
+        "canonical_passby",
+        "anti_panning_hrtf",
+        "randomized_perturbation",
+    }
+    report["overall_passed"] = (
+        expected_keys.issubset(checks.keys())
+        and all(bool(v.get("passed", False)) for v in checks.values())
+    )
+    QA_REPORT_PATH.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+
+def test_canonical_passby_end_to_end(tmp_path: Path, qa_report: Dict[str, Any]) -> None:
+    """Verify full pipeline on 4s 60fps x=-15..+15m z=5m pass-by + 1000 Hz sine."""
+    video_in = tmp_path / "canonical_in.mp4"
+    audio_in = tmp_path / "canonical_sine.wav"
+    output_mp4 = tmp_path / "canonical_out.mp4"
+    traj_json = tmp_path / "canonical_traj.json"
+
+    generate_passby_fixture(
+        video_path=video_in,
+        audio_path=audio_in,
+        x_start=-15.0,
+        x_end=15.0,
+        z=5.0,
+        duration_s=4.0,
+        fps=FPS,
+        fov_x_deg=DEFAULT_FOV_X_DEG,
+        w_ref=W_REF,
+        audio_kind="sine",
+        freq_hz=1000.0,
+    )
+
+    _run_spatializer_cli(
+        video_path=video_in,
+        audio_path=audio_in,
+        output_path=output_mp4,
+        fov_deg=DEFAULT_FOV_X_DEG,
+        ref_width=W_REF,
+        target_lufs=-16.0,
+        trajectory_out=traj_json,
+    )
+
+    # 1. Media format & loudness checks
+    probe = _probe_media(output_mp4)
+    streams = probe.get("streams", [])
+    video_streams = [s for s in streams if s.get("codec_type") == "video"]
+    audio_streams = [s for s in streams if s.get("codec_type") == "audio"]
+    assert len(video_streams) == 1, "Output MP4 must contain an intact video stream"
+    assert len(audio_streams) == 1, "Output MP4 must contain an audio stream"
+    assert int(video_streams[0]["width"]) == 1280
+    assert int(video_streams[0]["height"]) == 720
+    assert int(audio_streams[0]["channels"]) == 2
+    assert int(audio_streams[0]["sample_rate"]) == SAMPLE_RATE
+
+    lufs = _measure_ebur128_lufs(output_mp4)
+    assert abs(lufs - (-16.0)) <= 1.5, f"Integrated loudness {lufs:.2f} LUFS out of [-17.5, -14.5]"
+
+    # 2. Vision tracking accuracy check
+    traj = json.loads(traj_json.read_text(encoding="utf-8"))
+    frames = traj["frames"]
+    assert len(frames) >= 238
+    t_arr = np.array([f["t"] for f in frames], dtype=np.float64)
+    theta_meas_deg = np.degrees(np.array([f["theta"] for f in frames], dtype=np.float64))
+    r_meas = np.array([f["r"] for f in frames], dtype=np.float64)
+    gt = analytical_passby(t_arr, x_start=-15.0, x_end=15.0, z=5.0, duration_s=4.0)
+    mean_az_err_deg = float(np.mean(np.abs(theta_meas_deg - gt["theta_deg"])))
+    dist_rmse_pct = float(np.sqrt(np.mean(((r_meas - gt["r"]) / gt["r"]) ** 2)) * 100.0)
+    assert mean_az_err_deg < 0.5, f"Mean azimuth tracking error {mean_az_err_deg:.3f} deg >= 0.5 deg"
+    assert dist_rmse_pct < 2.0, f"Distance tracking RMSE {dist_rmse_pct:.3f}% >= 2.0%"
+
+    # 3. Waveform integrity & anti-click check
+    stereo = _extract_stereo_audio(output_mp4)
+    assert np.all(np.isfinite(stereo)), "Output waveform contains NaN or Inf"
+    peak = float(np.max(np.abs(stereo)))
+    peak_dbfs = 20.0 * math.log10(max(peak, 1e-12))
+    assert peak_dbfs < -1.0, f"Peak {peak_dbfs:.2f} dBFS exceeds -1.0 dBFS"
+
+    interior = stereo[int(0.15 * SAMPLE_RATE) : int(3.85 * SAMPLE_RATE)]
+    max_d2 = float(np.max(np.abs(np.diff(interior, n=2, axis=0))))
+    assert max_d2 < 0.05, f"Click/zipper transient detected: max |d2| = {max_d2:.5f}"
+
+    # 4. Dynamic Doppler frequency check at t = 1.0, 2.0, 3.0 s
+    f_1 = _measure_stft_freq(stereo, 1.0)
+    f_2 = _measure_stft_freq(stereo, 2.0)
+    f_3 = _measure_stft_freq(stereo, 3.0)
+    exp_1 = float(analytical_passby(1.0)["f_doppler"])
+    exp_2 = float(analytical_passby(2.0)["f_doppler"])
+    exp_3 = float(analytical_passby(3.0)["f_doppler"])
+
+    assert f_1 > 1005.0, f"Approaching f(1.0)={f_1:.2f} Hz <= 1005 Hz"
+    assert abs(f_2 - 1000.0) < 2.0, f"CPA f(2.0)={f_2:.2f} Hz too far from 1000 Hz"
+    assert f_3 < 995.0, f"Receding f(3.0)={f_3:.2f} Hz >= 995 Hz"
+    assert abs(f_1 - exp_1) <= 1.5, f"f(1.0)={f_1:.2f} vs analytical {exp_1:.2f} Hz"
+    assert abs(f_2 - exp_2) <= 1.5, f"f(2.0)={f_2:.2f} vs analytical {exp_2:.2f} Hz"
+    assert abs(f_3 - exp_3) <= 1.5, f"f(3.0)={f_3:.2f} vs analytical {exp_3:.2f} Hz"
+
+    qa_report["checks"]["canonical_passby"] = {
+        "passed": True,
+        "lufs": lufs,
+        "mean_azimuth_error_deg": mean_az_err_deg,
+        "distance_rmse_pct": dist_rmse_pct,
+        "peak_dbfs": peak_dbfs,
+        "max_second_derivative": max_d2,
+        "f_1_0_hz": f_1,
+        "f_1_0_expected_hz": exp_1,
+        "f_2_0_hz": f_2,
+        "f_2_0_expected_hz": exp_2,
+        "f_3_0_hz": f_3,
+        "f_3_0_expected_hz": exp_3,
+    }

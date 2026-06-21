@@ -337,3 +337,62 @@ def test_canonical_passby_end_to_end(tmp_path: Path, qa_report: Dict[str, Any]) 
         "f_3_0_hz": f_3,
         "f_3_0_expected_hz": exp_3,
     }
+
+
+def test_anti_panning_hrtf_itd_ild(tmp_path: Path, qa_report: Dict[str, Any]) -> None:
+    """Prove real SOFA HRTF convolution via GCC-PHAT ITD & ILD at theta = -45, 0, +45 deg."""
+    metrics: Dict[str, Any] = {}
+    for theta_deg in (-45.0, 0.0, 45.0):
+        tag = f"theta_{int(theta_deg):+d}"
+        video_in = tmp_path / f"{tag}.mp4"
+        audio_in = tmp_path / f"{tag}.wav"
+        output_mp4 = tmp_path / f"{tag}_out.mp4"
+
+        generate_static_angle_fixture(
+            video_path=video_in,
+            audio_path=audio_in,
+            theta_deg=theta_deg,
+            z=5.0,
+            duration_s=1.0,
+            fps=FPS,
+            fov_x_deg=DEFAULT_FOV_X_DEG,
+            w_ref=W_REF,
+            seed=42,
+        )
+        _run_spatializer_cli(
+            video_path=video_in,
+            audio_path=audio_in,
+            output_path=output_mp4,
+            fov_deg=DEFAULT_FOV_X_DEG,
+            ref_width=W_REF,
+            target_lufs=-16.0,
+        )
+
+        stereo = _extract_stereo_audio(output_mp4)
+        steady = stereo[4000:-4000]
+        itd_samples, ild_db = _measure_gcc_phat_itd_and_ild(steady[:, 0], steady[:, 1])
+        woodworth = _woodworth_itd_samples(theta_deg)
+
+        assert abs(itd_samples - woodworth) <= 2.0, (
+            f"At theta={theta_deg}: ITD={itd_samples} samples vs Woodworth={woodworth:.2f}"
+        )
+        if theta_deg > 0:
+            assert itd_samples >= 12, f"At theta=+45: ITD={itd_samples} < 12 (panning detected!)"
+            assert ild_db > 3.0, f"At theta=+45: expected positive R/L ILD, got {ild_db:.2f} dB"
+        elif theta_deg < 0:
+            assert itd_samples <= -12, f"At theta=-45: ITD={itd_samples} > -12 (panning detected!)"
+            assert ild_db < -3.0, f"At theta=-45: expected negative R/L ILD, got {ild_db:.2f} dB"
+        else:
+            assert abs(itd_samples) <= 2
+            assert abs(ild_db) <= 1.0
+
+        metrics[tag] = {
+            "itd_samples": itd_samples,
+            "woodworth_samples": woodworth,
+            "ild_r_over_l_db": ild_db,
+        }
+
+    qa_report["checks"]["anti_panning_hrtf"] = {
+        "passed": True,
+        **metrics,
+    }

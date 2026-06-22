@@ -396,3 +396,92 @@ def test_anti_panning_hrtf_itd_ild(tmp_path: Path, qa_report: Dict[str, Any]) ->
         "passed": True,
         **metrics,
     }
+
+
+def test_randomized_perturbation_anti_hardcoding(tmp_path: Path, qa_report: Dict[str, Any]) -> None:
+    """Seeded right-to-left faster pass-by verifies ITD sign flip & proportional Doppler scaling."""
+    rng = np.random.default_rng(20261213)
+    duration_s = float(rng.uniform(2.6, 3.0))
+
+    # 1. Right-to-left faster sine pass-by
+    v_sine = tmp_path / "rtl_sine.mp4"
+    a_sine = tmp_path / "rtl_sine.wav"
+    o_sine = tmp_path / "rtl_sine_out.mp4"
+    meta_sine = generate_passby_fixture(
+        video_path=v_sine,
+        audio_path=a_sine,
+        x_start=15.0,
+        x_end=-15.0,
+        z=5.0,
+        duration_s=duration_s,
+        fps=FPS,
+        fov_x_deg=DEFAULT_FOV_X_DEG,
+        w_ref=W_REF,
+        audio_kind="sine",
+        freq_hz=1000.0,
+    )
+    actual_dur = meta_sine["duration_s"]
+    _run_spatializer_cli(v_sine, a_sine, o_sine, fov_deg=DEFAULT_FOV_X_DEG, ref_width=W_REF)
+    stereo_sine = _extract_stereo_audio(o_sine)
+
+    t1 = 0.25 * actual_dur
+    t2 = 0.50 * actual_dur
+    t3 = 0.75 * actual_dur
+    f1 = _measure_stft_freq(stereo_sine, t1)
+    f2 = _measure_stft_freq(stereo_sine, t2)
+    f3 = _measure_stft_freq(stereo_sine, t3)
+    exp1 = float(analytical_passby(t1, x_start=15.0, x_end=-15.0, z=5.0, duration_s=actual_dur)["f_doppler"])
+    exp2 = float(analytical_passby(t2, x_start=15.0, x_end=-15.0, z=5.0, duration_s=actual_dur)["f_doppler"])
+    exp3 = float(analytical_passby(t3, x_start=15.0, x_end=-15.0, z=5.0, duration_s=actual_dur)["f_doppler"])
+
+    assert abs(f1 - exp1) <= 1.5, f"Perturbed f({t1:.2f})={f1:.2f} vs {exp1:.2f} Hz"
+    assert abs(f2 - exp2) <= 1.5, f"Perturbed f({t2:.2f})={f2:.2f} vs {exp2:.2f} Hz"
+    assert abs(f3 - exp3) <= 1.5, f"Perturbed f({t3:.2f})={f3:.2f} vs {exp3:.2f} Hz"
+    # Verify proportional Doppler scaling against canonical 4.0s speed
+    canon_shift = float(analytical_passby(1.0)["f_doppler"]) - 1000.0
+    assert (f1 - 1000.0) > canon_shift + 3.0, "Doppler shift did not scale up with faster pass-by"
+
+    # 2. Right-to-left broadband noise pass-by: verify ITD flips from + (right) to - (left)
+    v_noise = tmp_path / "rtl_noise.mp4"
+    a_noise = tmp_path / "rtl_noise.wav"
+    o_noise = tmp_path / "rtl_noise_out.mp4"
+    generate_passby_fixture(
+        video_path=v_noise,
+        audio_path=a_noise,
+        x_start=15.0,
+        x_end=-15.0,
+        z=5.0,
+        duration_s=actual_dur,
+        fps=FPS,
+        fov_x_deg=DEFAULT_FOV_X_DEG,
+        w_ref=W_REF,
+        audio_kind="noise",
+        seed=20261213,
+    )
+    _run_spatializer_cli(v_noise, a_noise, o_noise, fov_deg=DEFAULT_FOV_X_DEG, ref_width=W_REF)
+    stereo_noise = _extract_stereo_audio(o_noise)
+
+    # In right-to-left (x: +15 -> -15, z=5), theta=+45 deg (x=+5) is at t = (10/30)*actual_dur = T/3
+    # and theta=-45 deg (x=-5) is at t = (20/30)*actual_dur = 2T/3.
+    half_win = int(0.10 * SAMPLE_RATE)
+    idx_pos45 = int(round((1.0 / 3.0) * actual_dur * SAMPLE_RATE))
+    idx_neg45 = int(round((2.0 / 3.0) * actual_dur * SAMPLE_RATE))
+    seg_first = stereo_noise[idx_pos45 - half_win : idx_pos45 + half_win]
+    seg_second = stereo_noise[idx_neg45 - half_win : idx_neg45 + half_win]
+    itd_first, _ = _measure_gcc_phat_itd_and_ild(seg_first[:, 0], seg_first[:, 1])
+    itd_second, _ = _measure_gcc_phat_itd_and_ild(seg_second[:, 0], seg_second[:, 1])
+
+    assert itd_first >= 12, f"Right-to-left first half (theta=+45) ITD={itd_first} < 12"
+    assert itd_second <= -12, f"Right-to-left second half (theta=-45) ITD={itd_second} > -12"
+
+    qa_report["checks"]["randomized_perturbation"] = {
+        "passed": True,
+        "duration_s": actual_dur,
+        "f_approaching_hz": f1,
+        "f_approaching_expected_hz": exp1,
+        "f_cpa_hz": f2,
+        "f_receding_hz": f3,
+        "f_receding_expected_hz": exp3,
+        "itd_rtl_first_half_samples": itd_first,
+        "itd_rtl_second_half_samples": itd_second,
+    }

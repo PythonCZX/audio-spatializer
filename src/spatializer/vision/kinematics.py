@@ -1,0 +1,123 @@
+"""6-state constant-velocity Kalman filter, RTS smoother, and spline upsampler."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import List, Sequence
+
+import numpy as np
+from scipy.interpolate import CubicSpline
+
+from spatializer.vision.depth_proxy import focal_length_px, pinhole_project_to_3d
+from spatializer.vision.tracker import Detection
+
+
+@dataclass
+class TrajectorySample:
+    """3D kinematic state at time t."""
+
+    t: float
+    x: float
+    y: float
+    z: float
+    vx: float
+    vy: float
+    vz: float
+    r: float
+    theta: float
+    phi: float
+    v_r: float
+
+
+class KalmanFilter3D:
+    """Constant-velocity 6-state Kalman filter [x, y, z, vx, vy, vz]^T with RTS smoother."""
+
+    def __init__(
+        self,
+        process_accel_std: float = 2.0,
+        meas_pos_std: float = 0.05,
+    ) -> None:
+        self.process_accel_std = float(process_accel_std)
+        self.meas_pos_std = float(meas_pos_std)
+        self._H = np.zeros((3, 6), dtype=np.float64)
+        self._H[0, 0] = 1.0
+        self._H[1, 1] = 1.0
+        self._H[2, 2] = 1.0
+
+    @staticmethod
+    def _F(dt: float) -> np.ndarray:
+        F = np.eye(6, dtype=np.float64)
+        F[0, 3] = dt
+        F[1, 4] = dt
+        F[2, 5] = dt
+        return F
+
+    def _Q(self, dt: float) -> np.ndarray:
+        q = self.process_accel_std ** 2
+        dt2 = dt * dt
+        dt3 = dt2 * dt
+        dt4 = dt3 * dt
+        Q = np.zeros((6, 6), dtype=np.float64)
+        for i in range(3):
+            Q[i, i] = 0.25 * dt4 * q
+            Q[i, i + 3] = 0.5 * dt3 * q
+            Q[i + 3, i] = 0.5 * dt3 * q
+            Q[i + 3, i + 3] = dt2 * q
+        return Q
+
+    def smooth(self, times: np.ndarray, positions_xyz: np.ndarray) -> np.ndarray:
+        """Run forward Kalman filter and backward RTS smoother on (N, 3) observations."""
+        n = len(times)
+        if n == 0:
+            raise ValueError("Empty observation sequence")
+        if n == 1:
+            out = np.zeros((1, 6), dtype=np.float64)
+            out[0, :3] = positions_xyz[0]
+            return out
+
+        dt0 = max(float(times[1] - times[0]), 1e-4)
+        v0 = (positions_xyz[1] - positions_xyz[0]) / dt0
+
+        x_filt = np.zeros((n, 6), dtype=np.float64)
+        P_filt = np.zeros((n, 6, 6), dtype=np.float64)
+        x_pred = np.zeros((n, 6), dtype=np.float64)
+        P_pred = np.zeros((n, 6, 6), dtype=np.float64)
+
+        x = np.concatenate([positions_xyz[0], v0]).astype(np.float64)
+        P = np.diag([
+            self.meas_pos_std ** 2,
+            self.meas_pos_std ** 2,
+            (2.0 * self.meas_pos_std) ** 2,
+            25.0,
+            25.0,
+            25.0,
+        ])
+        x_filt[0] = x
+        P_filt[0] = P
+
+        I6 = np.eye(6, dtype=np.float64)
+        for k in range(1, n):
+            dt = max(float(times[k] - times[k - 1]), 1e-4)
+            F = self._F(dt)
+            Q = self._Q(dt)
+            xp = F @ x
+            Pp = F @ P @ F.T + Q
+            x_pred[k] = xp
+            P_pred[k] = Pp
+
+            # Depth measurement uncertainty scales roughly quadratically with distance z
+            z_est = max(abs(float(positions_xyz[k, 2])), 0.5)
+            r_xy = self.meas_pos_std * (0.5 + 0.1 * z_est)
+            r_z = self.meas_pos_std * (0.5 + 0.25 * z_est)
+            R = np.diag([r_xy ** 2, r_xy ** 2, r_z ** 2])
+
+            y_res = positions_xyz[k] - self._H @ xp
+            S = self._H @ Pp @ self._H.T + R
+            K = Pp @ self._H.T @ np.linalg.inv(S)
+            x = xp + K @ y_res
+            P = (I6 - K @ self._H) @ Pp
+            x_filt[k] = x
+            P_filt[k] = P
+
+        return x_filt

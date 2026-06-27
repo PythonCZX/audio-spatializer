@@ -120,4 +120,54 @@ class KalmanFilter3D:
             x_filt[k] = x
             P_filt[k] = P
 
-        return x_filt
+        # Backward Rauch-Tung-Striebel (RTS) smoothing pass
+        x_smooth = np.copy(x_filt)
+        for k in range(n - 2, -1, -1):
+            dt = max(float(times[k + 1] - times[k]), 1e-4)
+            F = self._F(dt)
+            G = P_filt[k] @ F.T @ np.linalg.inv(P_pred[k + 1])
+            x_smooth[k] = x_filt[k] + G @ (x_smooth[k + 1] - x_pred[k + 1])
+
+        return x_smooth
+
+
+def _state_to_sample(t: float, state: np.ndarray) -> TrajectorySample:
+    x, y, z, vx, vy, vz = (float(v) for v in state)
+    z_safe = max(z, 0.25)
+    r = math.sqrt(x * x + y * y + z_safe * z_safe)
+    theta = math.atan2(x, z_safe)
+    phi = math.atan2(y, z_safe)
+    v_r = (x * vx + y * vy + z_safe * vz) / max(r, 1e-6)
+    return TrajectorySample(t=t, x=x, y=y, z=z_safe, vx=vx, vy=vy, vz=vz, r=r, theta=theta, phi=phi, v_r=v_r)
+
+
+def extract_smooth_trajectory(
+    detections: Sequence[Detection],
+    fps: float,
+    frame_width: int,
+    frame_height: int,
+    fov_x_deg: float,
+    ref_width_m: float,
+    process_accel_std: float = 2.0,
+    meas_pos_std: float = 0.03,
+) -> List[TrajectorySample]:
+    """Convert raw 2D detections into Kalman-smoothed 3D kinematic TrajectorySamples."""
+    fx = focal_length_px(frame_width, fov_x_deg)
+    n = len(detections)
+    times = np.array([d.frame_idx / float(fps) for d in detections], dtype=np.float64)
+    obs_xyz = np.zeros((n, 3), dtype=np.float64)
+    for i, det in enumerate(detections):
+        x, y, z, _, _ = pinhole_project_to_3d(
+            det.u,
+            det.v,
+            det.width,
+            frame_width,
+            frame_height,
+            fx,
+            ref_width_m,
+        )
+        obs_xyz[i] = (x, y, z)
+
+    kf = KalmanFilter3D(process_accel_std=process_accel_std, meas_pos_std=meas_pos_std)
+    smoothed = kf.smooth(times, obs_xyz)
+    return [_state_to_sample(float(times[i]), smoothed[i]) for i in range(n)]

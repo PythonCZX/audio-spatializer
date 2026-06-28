@@ -132,3 +132,66 @@ def read_mono_audio(audio_path: Path, sample_rate: int = 48000) -> np.ndarray:
     ]
     proc = subprocess.run(cmd, capture_output=True, check=True)
     return np.frombuffer(proc.stdout, dtype=np.float32).copy()
+
+
+def measure_loudnorm_stats(
+    stereo_pcm: np.ndarray,
+    sample_rate: int = 48000,
+    target_lufs: float = -16.0,
+    target_tp: float = -1.5,
+    target_lra: float = 11.0,
+) -> Optional[Dict[str, str]]:
+    """Run loudnorm pass 1 over pipe to extract measured loudness JSON."""
+    ffmpeg = find_binary("ffmpeg")
+    af = f"loudnorm=I={target_lufs}:TP={target_tp}:LRA={target_lra}:print_format=json"
+    cmd = [
+        ffmpeg,
+        "-nostats",
+        "-f",
+        "f32le",
+        "-ar",
+        str(sample_rate),
+        "-ac",
+        "2",
+        "-i",
+        "pipe:0",
+        "-af",
+        af,
+        "-f",
+        "null",
+        "-",
+    ]
+    proc = subprocess.run(
+        cmd,
+        input=np.asarray(stereo_pcm, dtype=np.float32).tobytes(),
+        capture_output=True,
+        check=True,
+    )
+    stderr = proc.stderr.decode("utf-8", errors="replace")
+    matches = re.findall(r"\{[^{}]*\"input_i\"[^{}]*\}", stderr, flags=re.DOTALL)
+    if not matches:
+        return None
+    stats = json.loads(matches[-1])
+    for val in stats.values():
+        if isinstance(val, str) and "inf" in val.lower():
+            return None
+    return {k: str(v) for k, v in stats.items()}
+
+
+def _build_loudnorm_pass2_filter(
+    stats: Optional[Dict[str, str]],
+    target_lufs: float,
+    target_tp: float = -1.5,
+    target_lra: float = 11.0,
+) -> str:
+    if stats is None:
+        return f"loudnorm=I={target_lufs}:TP={target_tp}:LRA={target_lra}"
+    return (
+        f"loudnorm=I={target_lufs}:TP={target_tp}:LRA={target_lra}"
+        f":measured_I={stats['input_i']}"
+        f":measured_TP={stats['input_tp']}"
+        f":measured_LRA={stats['input_lra']}"
+        f":measured_thresh={stats['input_thresh']}"
+        f":offset={stats['target_offset']}"
+        f":linear=true"
+    )

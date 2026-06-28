@@ -171,3 +171,66 @@ def extract_smooth_trajectory(
     kf = KalmanFilter3D(process_accel_std=process_accel_std, meas_pos_std=meas_pos_std)
     smoothed = kf.smooth(times, obs_xyz)
     return [_state_to_sample(float(times[i]), smoothed[i]) for i in range(n)]
+
+
+def resample_trajectory_to_blocks(
+    trajectory: Sequence[TrajectorySample],
+    target_times_s: np.ndarray,
+) -> List[TrajectorySample]:
+    """Cubic-spline upsample smoothed 3D states from video FPS to arbitrary audio block times."""
+    if len(trajectory) == 0:
+        raise ValueError("Trajectory cannot be empty")
+    if len(trajectory) == 1:
+        s0 = trajectory[0]
+        return [
+            TrajectorySample(
+                t=float(t),
+                x=s0.x,
+                y=s0.y,
+                z=s0.z,
+                vx=0.0,
+                vy=0.0,
+                vz=0.0,
+                r=s0.r,
+                theta=s0.theta,
+                phi=s0.phi,
+                v_r=0.0,
+            )
+            for t in target_times_s
+        ]
+
+    t_src = np.array([s.t for s in trajectory], dtype=np.float64)
+    xyz_src = np.array([[s.x, s.y, s.z] for s in trajectory], dtype=np.float64)
+
+    # Use natural cubic spline inside [t_src[0], t_src[-1]]; linearly extrapolate tail with boundary velocity
+    cs_x = CubicSpline(t_src, xyz_src[:, 0], bc_type="natural")
+    cs_y = CubicSpline(t_src, xyz_src[:, 1], bc_type="natural")
+    cs_z = CubicSpline(t_src, xyz_src[:, 2], bc_type="natural")
+
+    t_min, t_max = float(t_src[0]), float(t_src[-1])
+    t_clamped = np.clip(target_times_s, t_min, t_max)
+
+    xs = cs_x(t_clamped)
+    ys = cs_y(t_clamped)
+    zs = cs_z(t_clamped)
+    vxs = cs_x(t_clamped, 1)
+    vys = cs_y(t_clamped, 1)
+    vzs = cs_z(t_clamped, 1)
+
+    # Linearly extrapolate beyond t_max (e.g. final <1 frame audio tail) using smoothed end velocity
+    end_state = trajectory[-1]
+    after = target_times_s > t_max
+    if np.any(after):
+        dt_tail = target_times_s[after] - t_max
+        xs[after] = end_state.x + end_state.vx * dt_tail
+        ys[after] = end_state.y + end_state.vy * dt_tail
+        zs[after] = end_state.z + end_state.vz * dt_tail
+        vxs[after] = end_state.vx
+        vys[after] = end_state.vy
+        vzs[after] = end_state.vz
+
+    out: List[TrajectorySample] = []
+    for i, t in enumerate(target_times_s):
+        state = np.array([xs[i], ys[i], zs[i], vxs[i], vys[i], vzs[i]], dtype=np.float64)
+        out.append(_state_to_sample(float(t), state))
+    return out

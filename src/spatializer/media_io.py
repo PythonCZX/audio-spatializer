@@ -195,3 +195,153 @@ def _build_loudnorm_pass2_filter(
         f":offset={stats['target_offset']}"
         f":linear=true"
     )
+
+
+def mux_binaural_output(
+    video_path: Path,
+    stereo_pcm: np.ndarray,
+    output_path: Path,
+    sample_rate: int = 48000,
+    target_lufs: float = -16.0,
+    hud_frames: Optional[Iterator[np.ndarray]] = None,
+    video_meta: Optional[VideoMetadata] = None,
+) -> None:
+    """Mux video (stream-copied or HUD-rendered pipe) with two-pass loudnorm binaural audio."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    pcm_f32 = np.ascontiguousarray(stereo_pcm, dtype=np.float32)
+    stats = measure_loudnorm_stats(pcm_f32, sample_rate=sample_rate, target_lufs=target_lufs)
+    af_pass2 = _build_loudnorm_pass2_filter(stats, target_lufs=target_lufs)
+    ffmpeg = find_binary("ffmpeg")
+
+    if hud_frames is None:
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "f32le",
+            "-ar",
+            str(sample_rate),
+            "-ac",
+            "2",
+            "-i",
+            "pipe:0",
+            "-i",
+            str(video_path),
+            "-map",
+            "1:v:0",
+            "-map",
+            "0:a:0",
+            "-c:v",
+            "copy",
+            "-af",
+            af_pass2,
+            "-c:a",
+            "aac",
+            "-b:a",
+            "256k",
+            "-ar",
+            str(sample_rate),
+            "-shortest",
+            "-movflags",
+            "+faststart",
+            str(output_path),
+        ]
+        proc = subprocess.run(cmd, input=pcm_f32.tobytes(), capture_output=True, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"FFmpeg mux failed (code {proc.returncode}): {proc.stderr.decode('utf-8', errors='replace')}"
+            )
+        return
+
+    if video_meta is None:
+        raise ValueError("video_meta must be provided when hud_frames is used")
+
+    # Dual OS pipes (video frames + audio PCM) via pass_fds to avoid any temp files
+    vid_r, vid_w = os.pipe()
+    aud_r, aud_w = os.pipe()
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-v",
+        "error",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "bgr24",
+        "-s",
+        f"{video_meta.width}x{video_meta.height}",
+        "-r",
+        f"{video_meta.fps:.6f}",
+        "-i",
+        f"pipe:{vid_r}",
+        "-f",
+        "f32le",
+        "-ar",
+        str(sample_rate),
+        "-ac",
+        "2",
+        "-i",
+        f"pipe:{aud_r}",
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-preset",
+        "fast",
+        "-crf",
+        "18",
+        "-af",
+        af_pass2,
+        "-c:a",
+        "aac",
+        "-b:a",
+        "256k",
+        "-ar",
+        str(sample_rate),
+        "-shortest",
+        "-movflags",
+        "+faststart",
+        str(output_path),
+    ]
+    proc = subprocess.Popen(
+        cmd,
+        pass_fds=(vid_r, aud_r),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    os.close(vid_r)
+    os.close(aud_r)
+
+    audio_err: list[BaseException] = []
+
+    def _write_audio() -> None:
+        try:
+            with os.fdopen(aud_w, "wb") as f_aud:
+                f_aud.write(pcm_f32.tobytes())
+        except BaseException as exc:
+            audio_err.append(exc)
+
+    aud_thread = threading.Thread(target=_write_audio, daemon=True)
+    aud_thread.start()
+
+    try:
+        with os.fdopen(vid_w, "wb") as f_vid:
+            for frame in hud_frames:
+                f_vid.write(np.ascontiguousarray(frame, dtype=np.uint8).tobytes())
+        aud_thread.join()
+        stderr = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+        ret = proc.wait()
+        if audio_err:
+            raise RuntimeError(f"Audio pipe write failed: {audio_err[0]}")
+        if ret != 0:
+            raise RuntimeError(f"FFmpeg HUD mux failed (code {ret}): {stderr}")
+    except Exception:
+        proc.kill()
+        proc.wait()
+        raise

@@ -39,3 +39,25 @@ class AirAbsorptionFilter:
     def pole_coeff(self, fc_hz: float) -> float:
         """Exponential 1-pole feedback coefficient a = exp(-2*pi*fc/fs)."""
         return math.exp(-2.0 * math.pi * float(fc_hz) / float(self.sample_rate))
+
+    def process_block(self, samples: np.ndarray, distance_m: float) -> np.ndarray:
+        """Filter a mono block smoothly, interpolating the pole coefficient across the block."""
+        x = np.asarray(samples, dtype=np.float64)
+        n = len(x)
+        if n == 0:
+            return np.empty(0, dtype=np.float32)
+
+        fc = self.cutoff_hz(distance_m)
+        a_target = self.pole_coeff(fc)
+        a_ramp = np.linspace(self._a_prev, a_target, n, endpoint=True)
+
+        y = np.empty(n, dtype=np.float64)
+        y_prev = self._y_prev
+        for i in range(n):
+            a_i = float(a_ramp[i])
+            y_prev = (1.0 - a_i) * float(x[i]) + a_i * y_prev
+            y[i] = y_prev
+
+        self._y_prev = y_prev
+        self._a_prev = a_target
+        return y.astype(np.float32)

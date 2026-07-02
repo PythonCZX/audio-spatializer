@@ -99,3 +99,38 @@ class SofaHRTFConvolver:
         vec = _spherical_to_unit_xyz(np.array([sofa_az_deg]), np.array([sofa_el_deg]))[0]
         _, idx = self._kdtree.query(vec)
         return int(idx)
+
+    def _convolve_fdl(self, fdl: np.ndarray, hrir_idx: int) -> Tuple[np.ndarray, np.ndarray]:
+        spec_l = np.sum(fdl * self._H_left[hrir_idx], axis=0)
+        spec_r = np.sum(fdl * self._H_right[hrir_idx], axis=0)
+        full_l = np.fft.irfft(spec_l, n=self.fft_size)
+        full_r = np.fft.irfft(spec_r, n=self.fft_size)
+        return full_l, full_r
+
+    def process_block(self, mono_block: np.ndarray, theta_rad: float, phi_rad: float) -> np.ndarray:
+        """Binauralize a mono block of length <= block_size at (theta, phi), returning (N, 2) float32."""
+        x = np.asarray(mono_block, dtype=np.float64)
+        n_in = len(x)
+        if n_in == 0:
+            return np.empty((0, 2), dtype=np.float32)
+        if n_in > self.block_size:
+            raise ValueError(f"Block length {n_in} exceeds configured block_size {self.block_size}")
+
+        padded_x = np.zeros(self.block_size, dtype=np.float64)
+        padded_x[:n_in] = x
+
+        # Snapshot previous FDL before shifting in the current block
+        self._fdl_prev[:] = self._fdl
+        if self.num_partitions > 1:
+            self._fdl[1:] = self._fdl[:-1]
+        self._fdl[0] = np.fft.rfft(padded_x, n=self.fft_size)
+
+        idx_curr = self.lookup_hrir_index(theta_rad, phi_rad)
+        full_curr_l, full_curr_r = self._convolve_fdl(self._fdl, idx_curr)
+
+        out_l = self._overlap_left + full_curr_l[: self.block_size]
+        out_r = self._overlap_right + full_curr_r[: self.block_size]
+        self._overlap_left = full_curr_l[self.block_size :]
+        self._overlap_right = full_curr_r[self.block_size :]
+        self._prev_idx = idx_curr
+        return np.column_stack([out_l[:n_in], out_r[:n_in]]).astype(np.float32)

@@ -128,9 +128,26 @@ class SofaHRTFConvolver:
         idx_curr = self.lookup_hrir_index(theta_rad, phi_rad)
         full_curr_l, full_curr_r = self._convolve_fdl(self._fdl, idx_curr)
 
-        out_l = self._overlap_left + full_curr_l[: self.block_size]
-        out_r = self._overlap_right + full_curr_r[: self.block_size]
-        self._overlap_left = full_curr_l[self.block_size :]
-        self._overlap_right = full_curr_r[self.block_size :]
+        if self._prev_idx is None or idx_curr == self._prev_idx:
+            out_l = self._overlap_left + full_curr_l[: self.block_size]
+            out_r = self._overlap_right + full_curr_r[: self.block_size]
+            self._overlap_left = full_curr_l[self.block_size :]
+            self._overlap_right = full_curr_r[self.block_size :]
+        else:
+            # Exact linear-convolution transition: crossfade old HRIR output into new HRIR output
+            full_old_l, full_old_r = self._convolve_fdl(self._fdl, self._prev_idx)
+            out_old_l = self._overlap_left + full_old_l[: self.block_size]
+            out_old_r = self._overlap_right + full_old_r[: self.block_size]
+
+            tail_prev_new_l, tail_prev_new_r = self._convolve_fdl(self._fdl_prev, idx_curr)
+            out_new_l = tail_prev_new_l[self.block_size :] + full_curr_l[: self.block_size]
+            out_new_r = tail_prev_new_r[self.block_size :] + full_curr_r[: self.block_size]
+
+            out_l = self._fade_out * out_old_l + self._fade_in * out_new_l
+            out_r = self._fade_out * out_old_r + self._fade_in * out_new_r
+            self._overlap_left = full_curr_l[self.block_size :]
+            self._overlap_right = full_curr_r[self.block_size :]
+
         self._prev_idx = idx_curr
-        return np.column_stack([out_l[:n_in], out_r[:n_in]]).astype(np.float32)
+        stereo = np.column_stack([out_l[:n_in], out_r[:n_in]]).astype(np.float32)
+        return stereo

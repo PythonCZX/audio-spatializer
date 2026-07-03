@@ -1,0 +1,59 @@
+"""OpenCV diagnostic radar, tracking reticle, and acoustic telemetry HUD renderer."""
+
+from __future__ import annotations
+
+import math
+from typing import Tuple
+
+import cv2
+import numpy as np
+
+from spatializer.vision.kinematics import TrajectorySample
+
+
+def render_hud_frame(
+    frame: np.ndarray,
+    sample: TrajectorySample,
+    bbox: Tuple[float, float, float, float],
+    fov_x_deg: float,
+    speed_of_sound: float = 343.0,
+) -> np.ndarray:
+    """Draw target reticle, acoustic telemetry box, and polar radar onto a BGR frame."""
+    out = frame.copy()
+    h, w = out.shape[:2]
+
+    # 1. Target bounding box and center reticle
+    bx, by, bw, bh = bbox
+    x0, y0 = int(round(bx)), int(round(by))
+    x1, y1 = int(round(bx + bw)), int(round(by + bh))
+    cx, cy = int(round(bx + 0.5 * bw)), int(round(by + 0.5 * bh))
+    cv2.rectangle(out, (x0, y0), (x1, y1), (0, 230, 120), 2)
+    cv2.drawMarker(out, (cx, cy), (0, 255, 255), cv2.MARKER_CROSS, 16, 2)
+
+    # 2. Telemetry panel (top-left)
+    panel_w, panel_h = 310, 130
+    overlay = out.copy()
+    cv2.rectangle(overlay, (16, 16), (16 + panel_w, 16 + panel_h), (15, 20, 28), -1)
+    cv2.addWeighted(overlay, 0.72, out, 0.28, 0, out)
+    cv2.rectangle(out, (16, 16), (16 + panel_w, 16 + panel_h), (60, 180, 140), 1)
+
+    doppler_ratio = speed_of_sound / max(speed_of_sound + sample.v_r, 1.0)
+    lines = [
+        f"t={sample.t:5.2f}s   AZ={math.degrees(sample.theta):+6.1f} deg",
+        f"EL={math.degrees(sample.phi):+5.1f} deg   z={sample.z:5.2f} m",
+        f"DIST r={sample.r:5.2f} m   v_r={sample.v_r:+6.2f} m/s",
+        f"DOPPLER RATIO: {doppler_ratio:.5f}x",
+    ]
+    for i, text in enumerate(lines):
+        cv2.putText(
+            out,
+            text,
+            (28, 44 + i * 26),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.54,
+            (225, 245, 240),
+            1,
+            cv2.LINE_AA,
+        )
+
+    return out

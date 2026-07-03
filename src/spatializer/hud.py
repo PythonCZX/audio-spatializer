@@ -56,4 +56,27 @@ def render_hud_frame(
             cv2.LINE_AA,
         )
 
+    # 3. Polar top-down radar (top-right)
+    radar_r = 68
+    rx = w - radar_r - 24
+    ry = radar_r + 22
+    cv2.circle(out, (rx, ry), radar_r, (20, 30, 38), -1)
+    cv2.circle(out, (rx, ry), radar_r, (70, 170, 130), 1)
+    cv2.circle(out, (rx, ry), radar_r // 2, (45, 90, 75), 1)
+
+    # Draw camera FOV cone pointing upward (-y on screen)
+    half_fov = math.radians(fov_x_deg) / 2.0
+    for sign in (-1.0, 1.0):
+        ang = sign * half_fov
+        px = int(round(rx + radar_r * math.sin(ang)))
+        py = int(round(ry - radar_r * math.cos(ang)))
+        cv2.line(out, (rx, ry), (px, py), (70, 120, 110), 1, cv2.LINE_AA)
+
+    # Blip mapped up to max_range = 20 m
+    norm_r = min(sample.r / 20.0, 0.95)
+    bx_rad = int(round(rx + norm_r * radar_r * math.sin(sample.theta)))
+    by_rad = int(round(ry - norm_r * radar_r * math.cos(sample.theta)))
+    cv2.circle(out, (bx_rad, by_rad), 5, (0, 220, 255), -1, cv2.LINE_AA)
+    cv2.circle(out, (rx, ry), 3, (255, 255, 255), -1)
+
     return out

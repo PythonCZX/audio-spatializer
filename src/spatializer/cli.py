@@ -72,32 +72,49 @@ def _write_trajectory_json(
         "fov_x_deg": fov_x_deg,
         "frames": [
             {
-                "t": s.t,
-                "x": s.x,
-                "y": s.y,
-                "z": s.z,
-                "vx": s.vx,
-                "vy": s.vy,
-                "vz": s.vz,
-                "r": s.r,
-                "theta": s.theta,
-                "phi": s.phi,
-                "v_r": s.v_r,
+                "t": s.t, "x": s.x, "y": s.y, "z": s.z,
+                "vx": s.vx, "vy": s.vy, "vz": s.vz,
+                "r": s.r, "theta": s.theta, "phi": s.phi, "v_r": s.v_r,
             }
             for s in trajectory
         ],
     }
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
+
 @app.command()
 def process(
-    video: Path = typer.Option(..., '--video'),
-    audio: Path = typer.Option(..., '--audio'),
-    output: Path = typer.Option(..., '--output'),
+    video: Path = typer.Option(..., "--video", help="Input video file path."),
+    audio: Path = typer.Option(..., "--audio", help="Input dry mono audio WAV path."),
+    output: Path = typer.Option(..., "--output", help="Output spatialized MP4 path."),
+    fov: float = typer.Option(60.0, "--fov", help="Camera horizontal FOV in degrees."),
+    ref_width: float = typer.Option(1.0, "--ref-width", help="Reference target width in meters."),
+    sofa: Path = typer.Option(Path("assets/kemar_hrtf.sofa"), "--sofa", help="Path to SOFA HRIR file."),
+    target_lufs: float = typer.Option(-16.0, "--target-lufs", help="Target integrated loudness (LUFS)."),
+    hud: bool = typer.Option(False, "--hud/--no-hud", help="Render diagnostic HUD overlay."),
+    trajectory_out: Optional[Path] = typer.Option(None, "--trajectory-out", help="Optional trajectory JSON output."),
+    bbox: Optional[str] = typer.Option(None, "--bbox", help="Optional initial bbox 'x,y,w,h'."),
+    block_size: int = typer.Option(256, "--block-size", help="DSP processing block size in samples."),
 ) -> None:
-    detections, meta = _track_video(video, init_bbox=None)
-    _ = extract_smooth_trajectory(detections, meta.fps, meta.width, meta.height, 60.0, 1.0)
-    raise NotImplementedError('DSP wiring pending')
+    """Process input video and mono audio into a binaural spatialized MP4."""
+    init_bbox = _parse_bbox(bbox)
+    detections, meta = _track_video(video, init_bbox=init_bbox)
+    trajectory = extract_smooth_trajectory(
+        detections=detections, fps=meta.fps, frame_width=meta.width,
+        frame_height=meta.height, fov_x_deg=fov, ref_width_m=ref_width,
+    )
+    if trajectory_out is not None:
+        _write_trajectory_json(trajectory_out, trajectory, meta.fps, meta.width, meta.height, fov)
+    mono_pcm = read_mono_audio(audio, sample_rate=48000)
+    engine = SpatializerDSPEngine(SpatializerDSPConfig(sofa_path=sofa, sample_rate=48000, block_size=block_size, ref_distance_m=1.0))
+    stereo_pcm = engine.process(mono_pcm, trajectory)
+    hud_iter: Optional[Iterator[np.ndarray]] = None
+    if hud:
+        def _hud_generator() -> Iterator[np.ndarray]:
+            for idx, frame in enumerate(stream_video_frames(video, meta)):
+                yield render_hud_frame(frame, trajectory[min(idx, len(trajectory) - 1)], detections[min(idx, len(detections) - 1)].bbox, fov_x_deg=fov)
+        hud_iter = _hud_generator()
+    mux_binaural_output(video_path=video, stereo_pcm=stereo_pcm, output_path=output, sample_rate=48000, target_lufs=target_lufs, hud_frames=hud_iter, video_meta=meta if hud else None)
 
 
 def main() -> None:

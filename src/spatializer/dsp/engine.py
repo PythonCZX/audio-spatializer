@@ -77,9 +77,37 @@ class SpatializerDSPEngine:
         for b in range(n_blocks):
             s0 = b * bs
             s1 = min(s0 + bs, n_samples)
+            block_len = s1 - s0
             chunk = audio[s0:s1]
-            r_arr = np.full(len(chunk), mid_samples[b].r, dtype=np.float64)
-            dop = self.doppler.process_block(chunk, r_arr)
-            ab = self.absorption.process_block(dop, mid_samples[b].r)
-            out[s0:s1] = self.hrtf.process_block(ab, mid_samples[b].theta, mid_samples[b].phi)
+
+            r0 = edge_samples[b].r
+            r1 = edge_samples[b + 1].r
+            frac = np.linspace(0.0, float(block_len) / float(bs), block_len, endpoint=False)
+            r_per_sample = r0 + (r1 - r0) * frac
+
+            # 1. Fractional-delay Doppler
+            doppler_block = self.doppler.process_block(chunk, r_per_sample)
+
+            # 2. Distance air absorption (mid-block distance)
+            r_mid = mid_samples[b].r
+            absorbed_block = self.absorption.process_block(doppler_block, r_mid)
+
+            # 3. Inverse-square attenuation with 1-pole per-sample envelope smoothing
+            target_gains = self.config.ref_distance_m / np.maximum(r_per_sample, self.config.min_distance_m)
+            gains = np.empty(block_len, dtype=np.float64)
+            g_cur = g_prev
+            for i in range(block_len):
+                g_cur = alpha * g_cur + (1.0 - alpha) * float(target_gains[i])
+                gains[i] = g_cur
+            g_prev = g_cur
+            attenuated_block = (absorbed_block.astype(np.float64) * gains).astype(np.float32)
+
+            # 4. Binaural UPOLA SOFA HRTF convolution
+            stereo_block = self.hrtf.process_block(
+                attenuated_block,
+                theta_rad=mid_samples[b].theta,
+                phi_rad=mid_samples[b].phi,
+            )
+            out[s0:s1] = stereo_block
+
         return out

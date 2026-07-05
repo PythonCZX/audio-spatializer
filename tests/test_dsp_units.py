@@ -127,3 +127,24 @@ def test_air_absorption_monotonic_attenuation() -> None:
 
     assert cutoffs[0] > cutoffs[1] > cutoffs[2]
     assert energies[0] > energies[1] > energies[2]
+
+
+def test_kalman_and_pinhole_projection() -> None:
+    """Pinhole projection and 6-state Kalman RTS smoother attenuate noise accurately."""
+    fx = focal_length_px(1280, 90.0)
+    assert math.isclose(fx, 640.0, rel_tol=1e-9)
+    x, y, z, theta, phi = pinhole_project_to_3d(960.0, 360.0, 128.0, 1280, 720, fx, ref_width_m=1.0)
+    assert math.isclose(z, 5.0, rel_tol=1e-6)
+    assert math.isclose(x, 2.5, rel_tol=1e-6)
+    assert math.isclose(y, 0.0, abs_tol=1e-9)
+    assert math.isclose(math.degrees(theta), math.degrees(math.atan2(320.0, 640.0)), rel_tol=1e-6)
+    assert math.isclose(phi, 0.0, abs_tol=1e-9)
+
+    rng = np.random.default_rng(7)
+    times = np.arange(120, dtype=np.float64) / 60.0
+    gt_xyz = np.column_stack([-5.0 + 5.0 * times, np.zeros_like(times), np.full_like(times, 5.0)])
+    noisy_xyz = gt_xyz + rng.normal(0.0, 0.05, size=gt_xyz.shape)
+    smoothed = KalmanFilter3D(process_accel_std=1.0, meas_pos_std=0.05).smooth(times, noisy_xyz)
+    raw_rmse = float(np.sqrt(np.mean((noisy_xyz - gt_xyz) ** 2)))
+    smooth_rmse = float(np.sqrt(np.mean((smoothed[:, :3] - gt_xyz) ** 2)))
+    assert smooth_rmse < 0.5 * raw_rmse

@@ -104,3 +104,26 @@ def test_fractional_delay_group_delay_accuracy() -> None:
     err_samples = abs(measured_mod_tau - expected_mod_tau)
     assert err_samples < 0.02, f"Fractional phase delay error {err_samples:.4f} samples"
     assert abs(np.sqrt(np.mean(seg_y**2)) / np.sqrt(np.mean(seg_x**2)) - 1.0) < 1e-3
+
+
+def test_air_absorption_monotonic_attenuation() -> None:
+    """Cutoff frequency and high-frequency energy decrease monotonically with distance."""
+    fs = 48000
+    t = np.arange(4096, dtype=np.float64) / fs
+    high_tone = np.sin(2.0 * math.pi * 10000.0 * t).astype(np.float32)
+    dc_sig = np.ones(4096, dtype=np.float32)
+
+    energies = []
+    cutoffs = []
+    for dist in (1.0, 15.0, 50.0):
+        filt = AirAbsorptionFilter(sample_rate=fs)
+        cutoffs.append(filt.cutoff_hz(dist))
+        y_hi = filt.process_block(high_tone, dist)
+        energies.append(float(np.mean(y_hi[1024:] ** 2)))
+
+        filt_dc = AirAbsorptionFilter(sample_rate=fs)
+        y_dc = filt_dc.process_block(dc_sig, dist)
+        assert abs(float(y_dc[-1]) - 1.0) < 1e-5
+
+    assert cutoffs[0] > cutoffs[1] > cutoffs[2]
+    assert energies[0] > energies[1] > energies[2]

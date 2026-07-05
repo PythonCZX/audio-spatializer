@@ -49,3 +49,58 @@ def test_upola_impulse_response_and_energy_conservation() -> None:
     # Energy conservation: impulse output energy equals HRIR L2 energy
     assert math.isclose(float(np.sum(out[:, 0] ** 2)), float(np.sum(ref_ir[0] ** 2)), rel_tol=1e-5)
     assert math.isclose(float(np.sum(out[:, 1] ** 2)), float(np.sum(ref_ir[1] ** 2)), rel_tol=1e-5)
+
+
+def test_upola_crossfade_smoothness() -> None:
+    """Rapid azimuth jump across adjacent blocks triggers click-free raised-cosine crossfade."""
+    fs = 48000
+    bs = 256
+    conv = SofaHRTFConvolver(SOFA_PATH, sample_rate=fs, block_size=bs)
+
+    t = np.arange(8 * bs, dtype=np.float64) / fs
+    sine = (0.3 * np.sin(2.0 * math.pi * 1000.0 * t)).astype(np.float32)
+
+    blocks = []
+    for b in range(8):
+        theta = math.radians(-45.0 if b < 4 else 45.0)
+        blocks.append(conv.process_block(sine[b * bs : (b + 1) * bs], theta, 0.0))
+    out = np.vstack(blocks)
+
+    assert np.all(np.isfinite(out))
+    # Skip initial startup transient block; verify no step click at block 4 boundary
+    d2 = np.max(np.abs(np.diff(out[bs:], n=2, axis=0)))
+    assert d2 < 0.05
+
+
+def test_fractional_delay_group_delay_accuracy() -> None:
+    """Cubic Lagrange delay line achieves sub-sample phase/group delay accuracy."""
+    fs = 48000
+    c = 343.0
+    delay_line = FractionalDelayDoppler(sample_rate=fs, speed_of_sound=c)
+
+    # Test fractional delay tau = 1399.417 samples (r = 10.0 m)
+    r_m = 10.0
+    expected_tau = (r_m / c) * fs
+    n_samples = 8192
+    f0 = 1000.0
+    n = np.arange(n_samples, dtype=np.float64)
+    x = np.sin(2.0 * math.pi * f0 * n / fs).astype(np.float32)
+    r_arr = np.full(n_samples, r_m, dtype=np.float64)
+    y = delay_line.process_block(x, r_arr).astype(np.float64)
+
+    # Measure phase difference and RMS over an exact integer number of 1000 Hz periods (100 * 48 = 4800)
+    seg_x = x[2400:7200].astype(np.float64)
+    seg_y = y[2400:7200]
+    ref_cos = np.cos(2.0 * math.pi * f0 * n[2400:7200] / fs)
+    ref_sin = np.sin(2.0 * math.pi * f0 * n[2400:7200] / fs)
+    # Lock-in quadrature demodulation
+    px = np.mean(seg_x * ref_sin) + 1j * np.mean(seg_x * ref_cos)
+    py = np.mean(seg_y * ref_sin) + 1j * np.mean(seg_y * ref_cos)
+    phase_diff = np.angle(px / py)  # positive means y lags x
+    if phase_diff < 0:
+        phase_diff += 2.0 * math.pi
+    measured_mod_tau = (phase_diff / (2.0 * math.pi)) * (fs / f0)
+    expected_mod_tau = expected_tau % (fs / f0)
+    err_samples = abs(measured_mod_tau - expected_mod_tau)
+    assert err_samples < 0.02, f"Fractional phase delay error {err_samples:.4f} samples"
+    assert abs(np.sqrt(np.mean(seg_y**2)) / np.sqrt(np.mean(seg_x**2)) - 1.0) < 1e-3

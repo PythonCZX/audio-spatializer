@@ -14,6 +14,7 @@ from spatializer.dsp.doppler import FractionalDelayDoppler
 from spatializer.dsp.hrtf import SofaHRTFConvolver
 from spatializer.vision.depth_proxy import focal_length_px, pinhole_project_to_3d
 from spatializer.vision.kinematics import KalmanFilter3D
+from tests.gen_fixture import DEFAULT_FOV_X_DEG, W_REF, generate_static_angle_fixture
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SOFA_PATH = REPO_ROOT / "assets" / "kemar_hrtf.sofa"
@@ -148,3 +149,52 @@ def test_kalman_and_pinhole_projection() -> None:
     raw_rmse = float(np.sqrt(np.mean((noisy_xyz - gt_xyz) ** 2)))
     smooth_rmse = float(np.sqrt(np.mean((smoothed[:, :3] - gt_xyz) ** 2)))
     assert smooth_rmse < 0.5 * raw_rmse
+
+
+def test_hud_mode_end_to_end(tmp_path: Path) -> None:
+    """Verify --hud mode renders telemetry overlay and dual-pipes video+audio to MP4."""
+    import os
+    import subprocess
+    import sys
+
+    v_in = tmp_path / "hud_in.mp4"
+    a_in = tmp_path / "hud_in.wav"
+    out_mp4 = tmp_path / "hud_out.mp4"
+    generate_static_angle_fixture(
+        video_path=v_in,
+        audio_path=a_in,
+        theta_deg=30.0,
+        z=5.0,
+        duration_s=0.4,
+        fov_x_deg=DEFAULT_FOV_X_DEG,
+        w_ref=W_REF,
+    )
+    env = os.environ.copy()
+    venv_bin = str(Path(sys.prefix) / "bin")
+    env["PATH"] = f"{venv_bin}{os.pathsep}{env.get('PATH', '')}"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "spatializer.cli",
+            "--video",
+            str(v_in),
+            "--audio",
+            str(a_in),
+            "--output",
+            str(out_mp4),
+            "--fov",
+            str(DEFAULT_FOV_X_DEG),
+            "--ref-width",
+            str(W_REF),
+            "--sofa",
+            str(SOFA_PATH),
+            "--hud",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"HUD CLI failed: {proc.stderr}"
+    assert out_mp4.exists() and out_mp4.stat().st_size > 1024

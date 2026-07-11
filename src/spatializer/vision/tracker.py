@@ -92,7 +92,10 @@ def _refine_subpixel_foreground(
     if max_val - min_val < 60.0:
         return None
 
+    # Check if ROI is cleanly bimodal with a uniform background border
     border = np.concatenate([roi[0, :], roi[-1, :], roi[:, 0], roi[:, -1]])
+    if float(np.std(border)) > 25.0:
+        return None
     bg_med = float(np.median(border))
     if max_val - bg_med < 60.0:
         return None

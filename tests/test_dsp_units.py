@@ -198,3 +198,47 @@ def test_hud_mode_end_to_end(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0, f"HUD CLI failed: {proc.stderr}"
     assert out_mp4.exists() and out_mp4.stat().st_size > 1024
+
+
+def test_readme_cli_syntax(tmp_path: Path) -> None:
+    """Verify the README usage syntax: spatializer <video> <audio> --hrtf <path.sofa> -o <out>."""
+    import os
+    import subprocess
+    import sys
+
+    v_in = tmp_path / "readme_in.mp4"
+    a_in = tmp_path / "readme_in.wav"
+    out_mp4 = tmp_path / "readme_out.mp4"
+    generate_static_angle_fixture(
+        video_path=v_in,
+        audio_path=a_in,
+        theta_deg=25.0,
+        z=5.0,
+        duration_s=0.4,
+        fov_x_deg=DEFAULT_FOV_X_DEG,
+        w_ref=W_REF,
+    )
+    env = os.environ.copy()
+    venv_bin = str(Path(sys.prefix) / "bin")
+    env["PATH"] = f"{venv_bin}{os.pathsep}{env.get('PATH', '')}"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "spatializer.cli",
+            str(v_in),
+            str(a_in),
+            "--hrtf",
+            str(SOFA_PATH),
+            "-o",
+            str(out_mp4),
+            "--fov",
+            str(DEFAULT_FOV_X_DEG),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"README CLI syntax failed: {proc.stderr}"
+    assert out_mp4.exists() and out_mp4.stat().st_size > 1024

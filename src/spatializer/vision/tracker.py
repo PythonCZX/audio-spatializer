@@ -175,8 +175,9 @@ class ObjectTracker:
         if next_pts is None or status is None:
             return None
 
-        good_old = pts[status.flatten() == 1]
-        good_new = next_pts[status.flatten() == 1]
+        good_mask = status.ravel() == 1
+        good_old = pts[good_mask].reshape(-1, 2)
+        good_new = next_pts[good_mask].reshape(-1, 2)
         if len(good_old) < 3:
             return None
 

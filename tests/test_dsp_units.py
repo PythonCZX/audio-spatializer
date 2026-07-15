@@ -242,3 +242,26 @@ def test_readme_cli_syntax(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0, f"README CLI syntax failed: {proc.stderr}"
     assert out_mp4.exists() and out_mp4.stat().st_size > 1024
+
+
+def test_lk_optical_flow_fallback() -> None:
+    """Verify ObjectTracker._lk_fallback tracks textured translation cleanly."""
+    import cv2
+    from spatializer.vision.tracker import ObjectTracker
+
+    rng = np.random.default_rng(123)
+    bg = rng.integers(30, 80, size=(240, 320), dtype=np.uint8)
+    patch = rng.integers(140, 240, size=(40, 40), dtype=np.uint8)
+    f0 = bg.copy()
+    f0[100:140, 80:120] = patch
+    f1 = bg.copy()
+    f1[105:145, 92:132] = patch
+
+    tracker = ObjectTracker()
+    lk_box = tracker._lk_fallback(f0, f1, (80.0, 100.0, 40.0, 40.0))
+    assert lk_box is not None
+    nx, ny, nw, nh = lk_box
+    assert abs(nx - 92.0) <= 2.5
+    assert abs(ny - 105.0) <= 2.5
+    assert nw == 40.0 and nh == 40.0
+

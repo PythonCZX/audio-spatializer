@@ -5,3 +5,17 @@ Acoustic Spatializer tracks a moving target in video and runs a physically deriv
 - Distance-based air absorption
 - Inverse-square attenuation
 - SOFA HRTF convolution computed from the object's estimated trajectory.
+
+Audio Spatializer is built in Python with OpenCV and FFmpeg. It streams raw frames and PCM audio through subprocess pipes without writing intermediate files to disk. Verified against an analytical synthetic QA suite.
+
+## Requirements
+
+* Python 3.10+
+* FFmpeg
+
+## Usage
+
+```bash
+pip install -e .
+spatializer <video> <audio> --hrtf <path.sofa> -o <output.mp4> [--hud]
+```

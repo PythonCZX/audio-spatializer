@@ -11,3 +11,6 @@ test:
 
 test-units:
 	$(VENV_BIN)/pytest tests/test_dsp_units.py -v
+
+fixture:
+	$(VENV_BIN)/python tests/gen_fixture.py --out-dir artifacts_fixture

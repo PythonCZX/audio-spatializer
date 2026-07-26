@@ -1,4 +1,4 @@
-"""Closed-loop analytical QA suite."""
+"""Closed-loop analytical QA suite for the video-driven 3D acoustic spatializer."""
 
 from __future__ import annotations
 

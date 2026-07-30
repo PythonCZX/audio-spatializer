@@ -22,5 +22,5 @@ pip install -e .
 spatializer <video> <audio> --hrtf <path.sofa> -o <output.mp4> [--hud]
 ```
 
-## Demo Footage Attribution
-Demo video uses real pass-by footage by Matti Blume ([Wikimedia Commons](https://commons.wikimedia.org/wiki/File:18._ADAC_Stormarn_Classic,_Luetjensee_(P1045374).webm), CC BY-SA 4.0).
+## Attribution
+Demo video uses footage by Matti Blume ([Wikimedia Commons](https://commons.wikimedia.org/wiki/File:18._ADAC_Stormarn_Classic,_Luetjensee_(P1045374).webm), CC BY-SA 4.0).

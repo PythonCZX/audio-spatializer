@@ -1,6 +1,6 @@
 # Acoustic Spatializer
 
-<video src="assets/demo_readme.mp4" controls width="100%">[Watch Demo Video](assets/demo_readme.mp4)</video>
+https://github.com/user-attachments/assets/985c47e4-a76a-4c23-aaee-b8647bb5a10e
 
 Acoustic Spatializer tracks a moving target in video and runs a physically derived 3D binaural audio pipeline. It features:
 - Fractional-delay Doppler shifting
